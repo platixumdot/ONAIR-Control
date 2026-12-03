@@ -1,37 +1,25 @@
 # ONAir Control – Changelog
 
-## v0.7.0-alpha
+## v0.8.0-alpha
 
-**AirPlay-Bildschirmspiegelung und OBS-Fenstererkennung**
+**Control Room und Twitch-Chat**
 
-- iPhone, iPad und Mac können ihren Bildschirm per AirPlay an den integrierten Windows-Empfänger spiegeln.
-- Der Empfänger lässt sich im Control Center starten und stoppen; Verbindungsstatus und Gerätename werden angezeigt.
-- Mit einem Klick wird das Empfängerfenster als OBS-Fensteraufnahme zur ausgewählten Szene hinzugefügt und mit einem Alpha-Maskenfilter für abgerundete Ecken versehen.
-- Die OBS-Fensteraufnahme wird vor der Fenstererkennung aktiviert, damit OBS das AirPlay-Fenster auflisten kann.
-- OBS wartet bis zu zehn Sekunden auf das UxPlay-Videofenster; die Fehlermeldung unterscheidet nun eine AirPlay-Steuerverbindung vom tatsächlich gestarteten Bildschirmstream.
-- UxPlay testet `d3d11h264dec` (GTX 1650), `d3d11download` und `d3d11videosink`; die Audioausgabe ist mit `-as 0` für diesen Diagnoseversuch vorübergehend deaktiviert.
-- Für reproduzierbar getrennte Zeitstempel- und Sink-Synchronisierung verwendet UxPlay `-vsync no`; die bisherige Sink-Option `sync=false` wurde intern von UxPlay mit `sync=true` überschrieben.
-- `-avdec` bleibt als Softwaredecoder aktiv (CPU); das Empfängerfenster wird nicht mehr mit verstecktem Windows-Startstatus erzeugt, damit OBS es aufnehmen kann.
-- Der Runtime-Build erkennt zusätzlich `d3d11h264dec` über DXVA und die GTX 1650. Der Hardwaredecoder bleibt bis zum direkten iPad-Test bewusst unselektiert, da ein früherer D3D11-Lauf mit `0xC0000005` endete.
-- Der Videostreamstatus setzt echte, am GStreamer-Videosink eintreffende Frames voraus, fällt bei Pausen/Fehlern sofort und nach 3,5 Sekunden ohne Frames zurück und behauptet bei bloßem `PLAYING` keinen Stream.
-- Der Frame-Diagnosemarker wird nur auf H.264/H.265-Renderern erfasst und über den GStreamer-Bus im Hauptthread protokolliert; JPEG-Cover-Art zählt nicht als Bildschirmvideo.
-- OBS-Fensteraufnahmen verwenden explizit Windows Graphics Capture (`method=2`); der Nutzer bestätigte bei einem echten iPad-Test ein sichtbares Bild in OBS mit D3D11. Das OpenGL-Fenster war in OBS nicht auswählbar.
-- Bei mehreren UxPlay-Fenstern wählt ONAIR jetzt ausschließlich den Direct3D11-Renderer (`GSTD3D11`) aus; ein veraltetes OpenGL-Fenster kann die AirPlay-Quelle nicht mehr ersetzen.
-- UxPlay-/GStreamer-Ausgaben, Frame-Marker und Exitcodes werden mit Zeitstempel in `data/airplay.log` protokolliert. OBS-Quelle und abgerundeter Maskenfilter werden beim Hinzufügen erstellt/aktualisiert und aktiviert.
-- OBS-32-Canvas- und Szenenquellen werden beim Hinzufügen über ihre UUIDs angesprochen; neue Szenenelemente verwenden direkt die von OBS zurückgegebene ID.
-- Der native UxPlay/GStreamer-Empfänger kann mit `npm run airplay:build` lokal gebaut werden. Hinweise zu Netzwerk, Build und Lizenzen stehen in der README.
+- Das Control Center besitzt ein überarbeitetes Design mit einheitlichen Karten, Navigation und Bedienelementen.
+- Stream Health zeigt den OBS-Verbindungsstatus, den Streamstatus und technische Fehlermeldungen an. Die Anzeige lässt sich in den Einstellungen für den jeweiligen Browser deaktivieren.
+- Der Twitch-Chat lässt sich über einen Kanalnamen im Control Room öffnen. Der Kanalname wird im Browser gespeichert; bei fehlender Netzwerkverbindung wird der Chat vorübergehend ausgeblendet.
+- Die transparente Chat Live Grafik zeigt eingehende Twitch-Nachrichten mit farbigen Namen, unterstützten Twitch-Emotes und verfügbaren Abzeichen an. Sie kann als Browserquelle zu einer OBS-Szene hinzugefügt und im Control Room ein- und ausgeblendet werden.
+- Für die Chat-Grafik stehen normale, halbe und volle Bildschirmhöhe zur Auswahl. Die Abzeichenbilder werden über einen Drittanbieterdienst geladen.
+- Die Einstellungen zeigen die installierte Version und den Changelog. Beim Start wird auf neue GitHub-Releases geprüft; neue Versionen werden einmal pro Browser gemeldet und können auch manuell geprüft werden.
+- Chat-Aktivität und Zuschauertrend fließen derzeit nicht in Stream Health ein. Die Chat-Grafik und insbesondere kanalabhängige Abzeichen benötigen noch einen Live-Test mit Twitch und OBS.
 
 ### Verifiziert
 
-- `npm run build` erfolgreich
-- `npm test`: 22 Tests erfolgreich
-- Native UxPlay-Rendereränderung kompiliert; Windows-Runtime mit 325 Dateien neu gebündelt
-- `gst-inspect-1.0` bestätigt `d3d11videosink`, `avdec_h264` und `d3d11h264dec` (NVIDIA GeForce GTX 1650)
-- UxPlay-Start mit den neuen Flags blieb im Runtime-Smoke-Test fünf Sekunden aktiv; ohne Apple-Gerät konnte dabei kein Video-Stream erzeugt werden.
-- Echte iPad-Tests mit D3D11 und OpenGL lieferten jeweils H.264-Frames; beide stürzten beim Wechsel von 1554×1080 auf 1920×1080 mit `0xC0000005` ab. Das D3D11-Diagnosebuild mit Audio aus zeigte den Absturz laut Log 226 ms nach dem Auflösungswechsel. Ein passender Windows-Fehlerbericht für den Runtime-Build war nicht vorhanden.
-- OBS-WGC (`method=2`) beseitigte das zuvor beobachtete Schwarzbild mit D3D11. ONAIR setzte den Streamstatus bei Pause korrekt zurück. Der D3D11-Hardwaredecoder-Vergleich und dauerhafte Wiedergabe, Wiederverbindung sowie OBS-Program-Ausgabe sind noch zu bestätigen. In der getesteten OBS-Sitzung war „Cam 05“ nur Vorschau, während „Cam 04“ Program war.
+- `npm run build` erfolgreich; Vite weist auf ein größeres JavaScript-Bundle hin.
+- `npm test`: 22 Tests erfolgreich.
+- Die GitHub-Releases des angegebenen Repositories waren bei der Prüfung erreichbar.
+- Die Update-Benachrichtigung und die Chat-Grafik wurden noch nicht vollständig in einer laufenden Browser- und OBS-Sitzung getestet.
 
-**Version:** `v0.7.0-alpha`  
+**Version:** `v0.8.0-alpha`  
 **Release-Typ:** Alpha Release
-> **Alpha-Hinweis:**  
-> v0.7.0-alpha befindet sich in aktiver Entwicklung und ist noch nicht final. Die aktualisierte AirPlay-Ausgabe benötigt vor einer Stabilitätsaussage noch den dokumentierten iPad-/OBS-Gerätetest.
+
+> **Alpha-Hinweis:** v0.8.0-alpha befindet sich in aktiver Entwicklung. Ein Live-Test der Chat-Grafik und ihrer Abzeichen sowie der Update-Benachrichtigung steht noch aus.

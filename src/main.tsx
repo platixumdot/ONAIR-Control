@@ -1,5 +1,6 @@
 ﻿import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import ReactMarkdown from 'react-markdown';
 import {
   MantineProvider,
   AppShell,
@@ -19,6 +20,7 @@ import {
   ActionIcon,
   ThemeIcon,
   Modal,
+  Switch,
 } from '@mantine/core';
 import {
   IconBroadcast,
@@ -31,6 +33,7 @@ import {
   IconLayoutGrid,
   IconDeviceMobile,
   IconQrcode,
+  IconMessageCircle,
 } from '@tabler/icons-react';
 import QRCode from 'qrcode';
 import '@mantine/core/styles.css';
@@ -62,7 +65,7 @@ type Runtime = {
   studioMode: boolean;
   lastError: string | null;
 };
-type Feed = { state: State; runtime: Runtime; s: State; phoneCameras: PhoneCamera[]; airplay: AirPlayStatus };
+type Feed = { state: State; runtime: Runtime; s: State; phoneCameras: PhoneCamera[]; airplay: AirPlayStatus; chatGraphic: { visible: boolean; channel: string; height: 'normal' | 'half' | 'full' } };
 type Banner = { visible: boolean; headline: string; detail: string };
 
 const api = async (action: string, payload: object = {}) => {
@@ -148,6 +151,10 @@ function Overlay() {
 
   const s = d.state;
 
+  if (location.pathname.endsWith('/chat')) {
+    return <div className="overlay-canvas">{d.chatGraphic?.visible && d.chatGraphic.channel && <ChatOverlay channel={d.chatGraphic.channel} height={d.chatGraphic.height} />}</div>;
+  }
+
   if (location.pathname.endsWith('countdown')) {
     const secs = Math.max(0, Math.ceil(((s.countdown.endsAt || Date.now()) - now) / 1000));
 
@@ -183,6 +190,81 @@ function Overlay() {
       )}
     </div>
   );
+}
+
+type OverlayChatMessage = { id: string; name: string; color: string; text: string; badges: string[]; emotes: { start: number; end: number; id: string }[] };
+type BadgeSet = { set_id: string; versions: { id: string; image_url_1x: string; title: string }[] };
+
+function ChatOverlay({ channel, height }: { channel: string; height: 'normal' | 'half' | 'full' }) {
+  const [messages, setMessages] = useState<OverlayChatMessage[]>([]);
+  const [badgeImages, setBadgeImages] = useState<Record<string, { url: string; title: string }>>({});
+  useEffect(() => {
+    setMessages([]);
+    setBadgeImages({});
+    let active = true;
+    let channelBadgesRequested = false;
+    const loadBadges = async (url: string) => {
+      try {
+        const response = await fetch(url);
+        if (!response.ok) return;
+        const sets: BadgeSet[] = await response.json();
+        if (!active || !Array.isArray(sets)) return;
+        const images: Record<string, { url: string; title: string }> = {};
+        for (const set of sets) for (const version of set.versions || []) {
+          if (/^https:\/\/static-cdn\.jtvnw\.net\//.test(version.image_url_1x)) images[`${set.set_id}/${version.id}`] = { url: version.image_url_1x, title: version.title || set.set_id };
+        }
+        setBadgeImages((old) => ({ ...old, ...images }));
+      } catch { /* Chat remains available if badge data cannot be loaded. */ }
+    };
+    void loadBadges('https://api.ivr.fi/v2/twitch/badges/global');
+    let retry: ReturnType<typeof setTimeout>;
+    let socket: WebSocket;
+    const connect = () => {
+      socket = new WebSocket('wss://irc-ws.chat.twitch.tv:443');
+      socket.onopen = () => {
+        socket.send('CAP REQ :twitch.tv/tags twitch.tv/commands');
+        socket.send('PASS SCHMOOPIIE');
+        socket.send(`NICK justinfan${Math.floor(Math.random() * 80000000 + 10000000)}`);
+        socket.send(`JOIN #${channel}`);
+      };
+      socket.onmessage = (event) => {
+        for (const line of String(event.data).split('\r\n')) {
+          if (line.startsWith('PING')) { socket.send(line.replace('PING', 'PONG')); continue; }
+          const match = line.match(/^@([^ ]+) :([^!]+)![^ ]+ PRIVMSG #[^ ]+ :(.+)$/);
+          if (!match) continue;
+          const tags = Object.fromEntries(match[1].split(';').map((part) => { const i = part.indexOf('='); return [part.slice(0, i), part.slice(i + 1)]; }));
+          if (!channelBadgesRequested && /^\d+$/.test(tags['room-id'] || '')) {
+            channelBadgesRequested = true;
+            void loadBadges(`https://api.ivr.fi/v2/twitch/badges/channel?channel=${tags['room-id']}`);
+          }
+          const emotes = (tags.emotes || '').split('/').flatMap((entry) => {
+            const [id, positions] = entry.split(':');
+            if (!positions || !/^\d+$/.test(id)) return [];
+            return positions.split(',').map((position) => { const [start, end] = position.split('-').map(Number); return { id, start, end }; }).filter((item) => Number.isInteger(item.start) && Number.isInteger(item.end));
+          }).sort((a, b) => a.start - b.start);
+          const message = { id: tags.id || `${Date.now()}-${Math.random()}`, name: tags['display-name'] || match[2], color: /^#[0-9a-f]{6}$/i.test(tags.color) ? tags.color : '#55e6d3', text: match[3], badges: (tags.badges || '').split(',').filter(Boolean), emotes };
+          setMessages((old) => [...old, message].slice(-100));
+        }
+      };
+      socket.onclose = () => { if (active) retry = setTimeout(connect, 5000); };
+      socket.onerror = () => socket.close();
+    };
+    connect();
+    return () => { active = false; clearTimeout(retry); socket?.close(); };
+  }, [channel]);
+  return <div className={`chat-overlay-messages chat-overlay-${height || 'normal'}`}>{messages.map((message) => {
+    const chars = Array.from(message.text);
+    let cursor = 0;
+    const parts: React.ReactNode[] = [];
+    for (const emote of message.emotes) {
+      if (emote.start < cursor || emote.end >= chars.length) continue;
+      parts.push(chars.slice(cursor, emote.start).join(''));
+      parts.push(<img key={`${emote.id}-${emote.start}`} src={`https://static-cdn.jtvnw.net/emoticons/v2/${emote.id}/default/dark/1.0`} alt={chars.slice(emote.start, emote.end + 1).join('')} />);
+      cursor = emote.end + 1;
+    }
+    parts.push(chars.slice(cursor).join(''));
+    return <div className="chat-overlay-line" key={message.id}>{message.badges.map((badge) => badgeImages[badge] && <img className="chat-user-badge" key={badge} src={badgeImages[badge].url} alt={badgeImages[badge].title} title={badgeImages[badge].title} />)}<span style={{ color: message.color }}>{message.name}:</span> {parts}</div>;
+  })}</div>;
 }
 
 function PhoneCameraSource({ cameraId }: { cameraId: string }) {
@@ -284,6 +366,12 @@ function PhoneCameraSource({ cameraId }: { cameraId: string }) {
 function App() {
   const d = useFeed();
   const [page, setPage] = useState<'live' | 'people' | 'settings'>('live');
+  const [healthEnabled, setHealthEnabled] = useState(() => localStorage.getItem('healthScoreEnabled') !== 'false');
+
+  const changeHealthEnabled = (enabled: boolean) => {
+    setHealthEnabled(enabled);
+    localStorage.setItem('healthScoreEnabled', String(enabled));
+  };
 
   if (!d) return <div className="app-loading">Lade Control Center...</div>;
 
@@ -319,14 +407,73 @@ function App() {
         </AppShell.Navbar>
 
         <AppShell.Main>
-          {page === 'live' ? <Live d={d} /> : page === 'people' ? <People s={d.state} /> : <Settings s={d.state} />}
+          <VersionInfo showSettings={page === 'settings'} />
+          {page === 'live' ? <Live d={d} healthEnabled={healthEnabled} /> : page === 'people' ? <People s={d.state} /> : <Settings s={d.state} healthEnabled={healthEnabled} onHealthChange={changeHealthEnabled} />}
         </AppShell.Main>
       </AppShell>
     </MantineProvider>
   );
 }
 
-function Live({ d }: { d: Feed }) {
+type ReleaseInfo = { version: string; url: string };
+
+function compareVersions(a: string, b: string): number | null {
+  const parse = (value: string) => value.trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9a-z.-]+))?$/i);
+  const left = parse(a); const right = parse(b);
+  if (!left || !right) return null;
+  for (let i = 1; i <= 3; i++) { const diff = Number(left[i]) - Number(right[i]); if (diff) return diff; }
+  if (!left[4] || !right[4]) return left[4] === right[4] ? 0 : left[4] ? -1 : 1;
+  const l = left[4].toLowerCase().split('.'); const r = right[4].toLowerCase().split('.');
+  for (let i = 0; i < Math.max(l.length, r.length); i++) {
+    if (l[i] === undefined || r[i] === undefined) return l[i] === r[i] ? 0 : l[i] === undefined ? -1 : 1;
+    if (l[i] === r[i]) continue;
+    const ln = /^\d+$/.test(l[i]); const rn = /^\d+$/.test(r[i]);
+    if (ln && rn) return Number(l[i]) - Number(r[i]);
+    if (ln !== rn) return ln ? -1 : 1;
+    return l[i] < r[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+function VersionInfo({ showSettings }: { showSettings: boolean }) {
+  const [info, setInfo] = useState<{ version: string; changelog: string } | null>(null);
+  const [release, setRelease] = useState<ReleaseInfo | null>(null);
+  const [status, setStatus] = useState('Versionsinformationen werden geladen …');
+  const [modal, setModal] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const check = async (version: string, notify: boolean) => {
+    setChecking(true);
+    try {
+      const response = await fetch('https://api.github.com/repos/platixumdot/ONAIR-Control/releases?per_page=100');
+      if (!response.ok) throw new Error('GitHub ist derzeit nicht erreichbar.');
+      const data: { tag_name: string; html_url: string; draft: boolean }[] = await response.json();
+      const newer = data.filter((item) => !item.draft && typeof item.tag_name === 'string' && (compareVersions(item.tag_name, version) ?? 0) > 0 && /^https:\/\/github\.com\/platixumdot\/ONAIR-Control\/releases\//i.test(item.html_url)).sort((a, b) => compareVersions(b.tag_name, a.tag_name) || 0)[0];
+      if (newer) {
+        setRelease({ version: newer.tag_name, url: newer.html_url });
+        setStatus(`Neue Version verfügbar: ${newer.tag_name}`);
+        const key = `onair-notified-release-${newer.tag_name.toLowerCase()}`;
+        if (notify && !localStorage.getItem(key)) { setModal(true); localStorage.setItem(key, 'true'); }
+      } else { setRelease(null); setStatus('Keine neuere GitHub-Version gefunden.'); }
+    } catch { setStatus('Update-Prüfung fehlgeschlagen. Bitte Internetverbindung oder GitHub prüfen.'); }
+    finally { setChecking(false); }
+  };
+  useEffect(() => {
+    fetch('/api/version').then((r) => { if (!r.ok) throw new Error(); return r.json(); }).then((result) => { setInfo(result); void check(result.version, true); }).catch(() => setStatus('Versionsinformationen konnten nicht geladen werden.'));
+  }, []);
+  return <>
+    <Modal opened={modal} onClose={() => setModal(false)} title="Neue Version verfügbar" centered>
+      <Text mb="md">ONAir Control {release?.version} ist auf GitHub verfügbar.</Text>
+      {release && <Button component="a" href={release.url} target="_blank" rel="noopener noreferrer">Release ansehen</Button>}
+    </Modal>
+    {showSettings && <Stack className="dashboard" mb="lg"><Paper p="lg" withBorder>
+      <Group justify="space-between" mb="sm"><div><Text fw={700}>ONAir Control</Text><Text size="sm" c="dimmed">Installierte Version: {info ? `v${info.version}` : 'Nicht verfügbar'}</Text></div><Badge color={release ? 'teal' : 'gray'}>{release ? 'Update verfügbar' : 'Version'}</Badge></Group>
+      <Text size="sm" mb="sm">{status}</Text><Group><Button variant="default" size="xs" disabled={!info} loading={checking} onClick={() => info && void check(info.version, false)}>Nach Updates suchen</Button>{release && <Button size="xs" component="a" href={release.url} target="_blank" rel="noopener noreferrer">Release ansehen</Button>}</Group>
+      {info && <details className="version-changelog-details"><summary>Changelog anzeigen</summary><div className="version-changelog"><ReactMarkdown>{info.changelog}</ReactMarkdown></div></details>}
+    </Paper></Stack>}
+  </>;
+}
+
+function Live({ d, healthEnabled }: { d: Feed; healthEnabled: boolean }) {
   const { state: s, runtime: r } = d;
   const [targetScene, setTargetScene] = useState('');
   const [sourceKind, setSourceKind] = useState<string | null>(null);
@@ -362,7 +509,7 @@ function Live({ d }: { d: Feed }) {
     setSourceError('');
     setSourceNotice('');
     try {
-      await api('addBrowserSource', { scene: targetScene, kind: sourceKind });
+      await api('addBrowserSource', { scene: targetScene, kind: sourceKind, baseUrl: location.origin });
       setSourceNotice(`Browser-Quelle wurde der Szene „${targetScene}“ hinzugefügt bzw. aktiviert.`);
     } catch (error) {
       setSourceError(error instanceof Error ? error.message : 'Browser-Quelle konnte nicht hinzugefügt werden.');
@@ -383,6 +530,17 @@ function Live({ d }: { d: Feed }) {
         </Button>
       </Group>
 
+      {healthEnabled && <Paper p="lg" withBorder>
+        <Group justify="space-between">
+          <Text fw={700}>Stream Health</Text>
+          <Badge color={!r.connected || r.lastError ? 'red' : r.streaming ? 'teal' : 'yellow'}>
+            {!r.connected ? 'OBS offline' : r.lastError ? 'Warnung' : r.streaming ? 'Live' : 'Bereit'}
+          </Badge>
+        </Group>
+        <Text size="sm" mt="sm">{!r.connected ? 'Verbinde OBS in den Einstellungen, um den Stream zu überwachen.' : r.lastError ? `OBS meldet: ${r.lastError}` : r.streaming ? 'OBS ist verbunden und der Stream läuft.' : 'OBS ist verbunden. Starte den Stream, sobald du bereit bist.'}</Text>
+        <Text size="xs" c="dimmed" mt="xs">Technischer Status anhand der OBS-Verbindung. Chat-Aktivität und Zuschauertrend sind derzeit nicht verfügbar.</Text>
+      </Paper>}
+
       <SimpleGrid cols={{ base: 1, sm: 2, lg: 4 }}>
         {[
           ['PROGRAM', r.program || '--'],
@@ -396,6 +554,9 @@ function Live({ d }: { d: Feed }) {
           </Paper>
         ))}
       </SimpleGrid>
+
+      <TwitchChat />
+      <ChatGraphicControl graphic={d.chatGraphic} />
 
       <Group>
         <Button
@@ -473,6 +634,7 @@ function Live({ d }: { d: Feed }) {
             data={[
               { value: 'countdown', label: 'Starting Soon' },
               { value: 'info-banner', label: 'Info Banner' },
+              { value: 'chat', label: 'Chat Live Grafik' },
               { value: 'lower-third', label: 'Lower Third' },
             ]}
             value={sourceKind}
@@ -490,6 +652,79 @@ function Live({ d }: { d: Feed }) {
       <AirPlayPanel status={d.airplay} scene={targetScene} obsConnected={r.connected} />
     </Stack>
   );
+}
+
+function ChatGraphicControl({ graphic }: { graphic: Feed['chatGraphic'] }) {
+  const [channel, setChannel] = useState(() => localStorage.getItem('twitchChatChannel') || '');
+  const [error, setError] = useState('');
+  const [height, setHeight] = useState<'normal' | 'half' | 'full'>(graphic?.height || 'normal');
+  const send = async (visible: boolean, selectedHeight = height) => {
+    try {
+      const response = await fetch('/api/chat-graphic', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ visible, channel, height: selectedHeight }) });
+      if (!response.ok) throw new Error((await response.json()).error || 'Grafik konnte nicht aktualisiert werden.');
+      setError('');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Grafik konnte nicht aktualisiert werden.'); }
+  };
+  return <Paper p="lg" withBorder className="chat-graphic-control">
+    <Group justify="space-between" mb="md"><div><Text fw={700}>Chat Live Grafik</Text><Text size="sm" c="dimmed">Zeigt den laufenden Twitch-Chat im Stream</Text></div><Badge color={graphic?.visible ? 'teal' : 'gray'}>{graphic?.visible ? 'Eingeblendet' : 'Ausgeblendet'}</Badge></Group>
+    <Stack gap="sm"><TextInput label="Twitch-Kanalname" placeholder="Kanalname" value={channel} maxLength={25} onChange={(event) => setChannel(event.currentTarget.value)} /><Select label="Chat-Höhe" value={height} allowDeselect={false} data={[{ value: 'normal', label: 'Normal' }, { value: 'half', label: 'Halber Bildschirm' }, { value: 'full', label: 'Ganzer Bildschirm' }]} onChange={(value) => { if (value === 'normal' || value === 'half' || value === 'full') { setHeight(value); if (graphic?.visible) void send(true, value); } }} /><Group><Button onClick={() => void send(true)}>Einblenden</Button><Button variant="default" onClick={() => void send(false)}>Ausblenden</Button></Group>{error && <Text c="red" size="sm">{error}</Text>}<Text size="xs" c="dimmed">Füge unter „OBS Browser Sources“ die Quelle „Chat Live Grafik“ hinzu. Das transparente Overlay benötigt Internet.</Text></Stack>
+  </Paper>;
+}
+
+function TwitchChat() {
+  const [channel, setChannel] = useState(() => localStorage.getItem('twitchChatChannel') || '');
+  const [input, setInput] = useState(channel);
+  const [error, setError] = useState('');
+  const [online, setOnline] = useState(navigator.onLine);
+
+  useEffect(() => {
+    const update = () => setOnline(navigator.onLine);
+    window.addEventListener('online', update);
+    window.addEventListener('offline', update);
+    return () => {
+      window.removeEventListener('online', update);
+      window.removeEventListener('offline', update);
+    };
+  }, []);
+
+  const connect = (event: React.FormEvent) => {
+    event.preventDefault();
+    const name = input.trim().replace(/^@/, '').toLowerCase();
+    if (!/^[a-z0-9_]{1,25}$/.test(name)) {
+      setError('Bitte einen gültigen Twitch-Kanalnamen eingeben.');
+      return;
+    }
+    setError('');
+    setInput(name);
+    setChannel(name);
+    localStorage.setItem('twitchChatChannel', name);
+  };
+
+  const disconnect = () => {
+    setChannel('');
+    setInput('');
+    setError('');
+    localStorage.removeItem('twitchChatChannel');
+  };
+
+  return <Paper p="lg" withBorder className="twitch-chat-panel">
+    <Group justify="space-between" mb="md">
+      <Group gap="sm">
+        <ThemeIcon size="lg" radius="md" variant="light" color="violet"><IconMessageCircle size={21} /></ThemeIcon>
+        <div><Text fw={700}>Stream-Chat</Text><Text size="xs" c="dimmed">Deine Community im Blick</Text></div>
+      </Group>
+      <Badge color={!online ? 'red' : channel ? 'violet' : 'gray'} variant="light">{!online ? 'Offline' : channel ? `#${channel}` : 'Nicht verbunden'}</Badge>
+    </Group>
+    <form onSubmit={connect}>
+      <Group align="end">
+        <TextInput label="Twitch-Kanalname" placeholder="Kanalname" value={input} onChange={(event) => setInput(event.currentTarget.value)} error={error} disabled={!online} />
+        <Button type="submit" disabled={!online}>Verbinden</Button>
+        {channel && <Button variant="default" onClick={disconnect}>Trennen</Button>}
+      </Group>
+    </form>
+    {!online ? <div className="twitch-chat-empty"><IconMessageCircle size={28} /><Text fw={600}>Keine Netzwerkverbindung</Text><Text size="sm" c="dimmed">Der Chat wird wieder geladen, sobald die Verbindung zurück ist.</Text></div> : channel ? <iframe className="twitch-chat-frame" title={`Twitch-Chat von ${channel}`} src={`https://www.twitch.tv/embed/${encodeURIComponent(channel)}/chat?parent=${encodeURIComponent(location.hostname)}&darkpopout`} /> : <div className="twitch-chat-empty"><IconMessageCircle size={28} /><Text fw={600}>Hier erscheint dein Chat</Text><Text size="sm" c="dimmed">Gib oben deinen Twitch-Kanalnamen ein.</Text></div>}
+    <Text size="xs" c="dimmed" mt="sm">Zum Schreiben musst du bei Twitch angemeldet sein. Der Kanalname wird in diesem Browser gespeichert.</Text>
+  </Paper>;
 }
 
 function AirPlayPanel({ status, scene, obsConnected }: { status: AirPlayStatus; scene: string; obsConnected: boolean }) {
@@ -966,12 +1201,15 @@ function People({ s }: { s: State }) {
   );
 }
 
-function Settings({ s }: { s: State }) {
+function Settings({ s, healthEnabled, onHealthChange }: { s: State; healthEnabled: boolean; onHealthChange: (enabled: boolean) => void }) {
   const [o, setO] = useState(s.obs);
 
   return (
     <Stack className="dashboard">
       <Title order={2}>Settings</Title>
+      <Paper p="lg" withBorder>
+        <Switch label="Stream Health anzeigen" description="Zeigt den technischen Stream-Status im Control Room an. Diese Einstellung gilt für diesen Browser." checked={healthEnabled} onChange={(event) => onHealthChange(event.currentTarget.checked)} />
+      </Paper>
       <Paper
         p="lg"
         withBorder
